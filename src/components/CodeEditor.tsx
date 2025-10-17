@@ -172,36 +172,55 @@ export default function CodeEditor({ sessionId, language, code, onCodeChange, on
     }
   }
 
-  function runCurrentCode() {
+  async function runCurrentCode() {
     setIsRunning(true);
     setRunOutput('');
+    
     try {
-      if (language !== 'javascript') {
-        setRunOutput('Run is only supported for JavaScript in this demo.');
-        return;
-      }
+      // For JavaScript, we can run it in the browser
+      if (language === 'javascript') {
+        const logs: string[] = [];
+        const originalLog = console.log;
+        // Capture console.log
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (console as any).log = (...args: unknown[]) => {
+          logs.push(args.map(stringifyForOutput).join(' '));
+        };
+        let returnValue: unknown;
+        try {
+          // eslint-disable-next-line no-new-func
+          const fn = new Function(code);
+          returnValue = fn();
+        } finally {
+          console.log = originalLog;
+        }
+        const output = [] as string[];
+        if (logs.length) output.push(logs.join('\n'));
+        if (typeof returnValue !== 'undefined') {
+          output.push(`[return] ${stringifyForOutput(returnValue)}`);
+        }
+        setRunOutput(output.join('\n') || 'Code executed successfully');
+      } 
+      // For other languages, use the backend API
+      else if (['typescript', 'python', 'csharp', 'java', 'go'].includes(language)) {
+        const response = await fetch('http://localhost:3001/api/execute', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ code, language }),
+        });
 
-      const logs: string[] = [];
-      const originalLog = console.log;
-      // Capture console.log
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (console as any).log = (...args: unknown[]) => {
-        logs.push(args.map(stringifyForOutput).join(' '));
-      };
-      let returnValue: unknown;
-      try {
-        // eslint-disable-next-line no-new-func
-        const fn = new Function(code);
-        returnValue = fn();
-      } finally {
-        console.log = originalLog;
+        const result = await response.json();
+        
+        if (result.error) {
+          setRunOutput(`Error: ${result.error}`);
+        } else {
+          setRunOutput(result.output || 'Code executed successfully');
+        }
+      } else {
+        setRunOutput(`Run is not supported for ${language} yet.`);
       }
-      const output = [] as string[];
-      if (logs.length) output.push(logs.join('\n'));
-      if (typeof returnValue !== 'undefined') {
-        output.push(`[return] ${stringifyForOutput(returnValue)}`);
-      }
-      setRunOutput(output.join('\n'));
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       setRunOutput(`Error: ${message}`);
