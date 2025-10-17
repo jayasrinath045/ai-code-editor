@@ -10,8 +10,45 @@ const execAsync = promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Helper function to find Java compiler
+async function findJavaCompiler() {
+  // Try javac in PATH first
+  try {
+    await execAsync('javac -version');
+    return 'javac';
+  } catch (error) {
+    // Try common Windows Java installation paths
+    const commonPaths = [
+      'C:\\Program Files\\Java\\jdk-25\\bin\\javac.exe',
+      'C:\\Program Files\\Java\\jdk-24\\bin\\javac.exe',
+      'C:\\Program Files\\Java\\jdk-23\\bin\\javac.exe',
+      'C:\\Program Files\\Java\\jdk-22\\bin\\javac.exe',
+      'C:\\Program Files\\Java\\jdk-21\\bin\\javac.exe',
+      'C:\\Program Files\\Java\\jdk-20\\bin\\javac.exe',
+      'C:\\Program Files\\Java\\jdk-19\\bin\\javac.exe',
+      'C:\\Program Files\\Java\\jdk-18\\bin\\javac.exe',
+      'C:\\Program Files\\Java\\jdk-17\\bin\\javac.exe',
+      'C:\\Program Files\\Java\\jdk-11\\bin\\javac.exe',
+      'C:\\Program Files\\Java\\jdk1.8.0_*\\bin\\javac.exe',
+      'C:\\Program Files (x86)\\Java\\jdk-17\\bin\\javac.exe',
+      'C:\\Program Files (x86)\\Java\\jdk-11\\bin\\javac.exe',
+    ];
+    
+    for (const javaPath of commonPaths) {
+      try {
+        await execAsync(`"${javaPath}" -version`);
+        return `"${javaPath}"`;
+      } catch (e) {
+        continue;
+      }
+    }
+    
+    throw new Error('Java JDK not found. Please install Java JDK and ensure javac is in your PATH.');
+  }
+}
+
 const app = express();
-const PORT = 3001;
+const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(express.json());
@@ -27,6 +64,24 @@ async function cleanupTempFile(filePath) {
     console.error('Error cleaning up temp file:', error);
   }
 }
+
+// Root route - Health check
+app.get('/', (req, res) => {
+  res.json({
+    status: 'ok',
+    message: 'AI Code Editor - Code Execution Server',
+    version: '1.0.0',
+    endpoints: {
+      execute: 'POST /api/execute',
+      health: 'GET /api/health'
+    }
+  });
+});
+
+// Health check endpoint
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
 
 // Execute code based on language
 app.post('/api/execute', async (req, res) => {
@@ -74,18 +129,29 @@ app.post('/api/execute', async (req, res) => {
       }
 
       case 'java': {
-        tempFile = path.join(tempDir, `temp_${timestamp}.java`);
-        await fs.writeFile(tempFile, code);
         // For Java, we need to compile and run
-        // Extract class name from code (assumes public class exists)
-        const classNameMatch = code.match(/public\s+class\s+(\w+)/);
-        const className = classNameMatch ? classNameMatch[1] : `temp_${timestamp}`;
+        // Extract class name from code - handle various class declarations
+        // Matches: public class, class, public final class, abstract class, etc.
+        const classNameMatch = code.match(/(?:public\s+)?(?:final\s+)?(?:abstract\s+)?class\s+(\w+)/);
+        
+        if (!classNameMatch) {
+          return res.status(400).json({ 
+            error: 'Could not find a class declaration in Java code. Please ensure your code contains a class definition.' 
+          });
+        }
+        
+        const className = classNameMatch[1];
         const javaFile = path.join(tempDir, `${className}.java`);
         
-        // Rename file to match class name
+        // Write file with correct class name directly
         await fs.writeFile(javaFile, code);
-        command = `javac "${javaFile}" && java -cp "${tempDir}" ${className}`;
-        tempFile = javaFile; // Update tempFile reference for cleanup
+        tempFile = javaFile;
+        
+        // Find Java compiler
+        const javacPath = await findJavaCompiler();
+        const javaPath = javacPath.replace('javac', 'java').replace('javac.exe', 'java.exe');
+        
+        command = `${javacPath} "${javaFile}" && ${javaPath} -cp "${tempDir}" ${className}`;
         break;
       }
 
@@ -117,10 +183,12 @@ app.post('/api/execute', async (req, res) => {
       }
       // Also cleanup .class file for Java
       if (language === 'java') {
-        const classNameMatch = code.match(/public\s+class\s+(\w+)/);
-        const className = classNameMatch ? classNameMatch[1] : `temp_${timestamp}`;
-        const classFile = path.join(tempDir, `${className}.class`);
-        await cleanupTempFile(classFile);
+        const classNameMatch = code.match(/(?:public\s+)?(?:final\s+)?(?:abstract\s+)?class\s+(\w+)/);
+        if (classNameMatch) {
+          const className = classNameMatch[1];
+          const classFile = path.join(tempDir, `${className}.class`);
+          await cleanupTempFile(classFile);
+        }
       }
     }
 

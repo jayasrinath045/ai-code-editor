@@ -145,7 +145,7 @@ export default function CodeEditor({ sessionId, language, code, onCodeChange, on
             suggestion.line,
             suggestion.column + 100
           ),
-          text: suggestion.suggestion,
+          text: suggestion.text,
         },
       ]);
 
@@ -203,7 +203,7 @@ export default function CodeEditor({ sessionId, language, code, onCodeChange, on
       } 
       // For other languages, use the backend API
       else if (['typescript', 'python', 'csharp', 'java', 'go'].includes(language)) {
-        const response = await fetch('http://localhost:3001/api/execute', {
+        const response = await fetch('http://localhost:5000/api/execute', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
