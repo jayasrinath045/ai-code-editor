@@ -18,25 +18,75 @@ function App() {
     initializeSession();
   }, []);
 
+  // Save code before switching views
+  useEffect(() => {
+    if (currentView !== 'editor' && sessionId && code) {
+      localStorage.setItem(getStorageKey(sessionId, language), code);
+    }
+  }, [currentView, sessionId, code, language]);
+
   async function initializeSession() {
     try {
-      const session = await db.sessions.create(language, 'AI Code Editor Demo');
-      setSessionId(session.id);
-      // try load from localStorage
-      const saved = localStorage.getItem(getStorageKey(session.id, language));
-      if (saved != null) setCode(saved);
+      // Try to get existing session ID from localStorage
+      let existingSessionId = localStorage.getItem('current-session-id');
+      
+      if (existingSessionId) {
+        // Use existing session
+        setSessionId(existingSessionId);
+        const saved = localStorage.getItem(getStorageKey(existingSessionId, language));
+        if (saved != null) {
+          setCode(saved);
+        }
+      } else {
+        // Create new session
+        const session = await db.sessions.create(language, 'AI Code Editor Demo');
+        setSessionId(session.id);
+        localStorage.setItem('current-session-id', session.id);
+        
+        // Try to load any existing code for this session
+        const saved = localStorage.getItem(getStorageKey(session.id, language));
+        if (saved != null) {
+          setCode(saved);
+        }
+      }
     } catch (error) {
       console.error('Error creating session:', error);
     }
   }
 
+  function getDefaultCode(lang: string): string {
+    const defaults: Record<string, string> = {
+      javascript: '// Start typing your code here...\nconsole.log("Hello, World!");',
+      typescript: '// Start typing your code here...\nconsole.log("Hello, World!");',
+      python: '# Start typing your code here...\nprint("Hello, World!")',
+      java: 'public class Main {\n    public static void main(String[] args) {\n        System.out.println("Hello, World!");\n    }\n}',
+      c: '#include <stdio.h>\n\nint main() {\n    printf("Hello, World!\\n");\n    return 0;\n}',
+      csharp: 'using System;\n\nclass Program {\n    static void Main() {\n        Console.WriteLine("Hello, World!");\n    }\n}',
+      go: 'package main\n\nimport "fmt"\n\nfunc main() {\n    fmt.Println("Hello, World!")\n}',
+      html: '<!DOCTYPE html>\n<html lang="en">\n<head>\n    <meta charset="UTF-8">\n    <meta name="viewport" content="width=device-width, initial-scale=1.0">\n    <title>Hello World</title>\n</head>\n<body>\n    <h1>Hello, World!</h1>\n    <p>Welcome to HTML editing!</p>\n</body>\n</html>',
+      css: '/* Add your CSS styles here */\nbody {\n    font-family: Arial, sans-serif;\n    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);\n    color: white;\n    padding: 20px;\n}\n\nh1 {\n    text-align: center;\n    font-size: 2.5rem;\n}\n\n.container {\n    display: flex;\n    gap: 20px;\n    margin-top: 20px;\n}\n\n.box {\n    background: rgba(255, 255, 255, 0.2);\n    padding: 20px;\n    border-radius: 10px;\n    flex: 1;\n}',
+    };
+    return defaults[lang] || '// Start typing your code here...\n';
+  }
+
   async function handleLanguageChange(newLanguage: string) {
+    // Save current code before switching language
+    if (sessionId && code) {
+      localStorage.setItem(getStorageKey(sessionId, language), code);
+    }
+    
     setLanguage(newLanguage);
     if (sessionId) {
       await db.sessions.update(sessionId, { language: newLanguage });
     }
+    
+    // Load code for new language or use default
     const saved = sessionId ? localStorage.getItem(getStorageKey(sessionId, newLanguage)) : null;
-    if (saved != null) setCode(saved);
+    if (saved != null) {
+      setCode(saved);
+    } else {
+      setCode(getDefaultCode(newLanguage));
+    }
   }
 
   function handleCodeChange(newCode: string) {

@@ -85,18 +85,36 @@ app.get('/api/health', (req, res) => {
 
 // Execute code based on language
 app.post('/api/execute', async (req, res) => {
-  const { code, language } = req.body;
+  const { code, language, input } = req.body;
+
+  // Debug logging
+  console.log('Received request:', { 
+    language, 
+    codeLength: code?.length,
+    hasCode: !!code,
+    hasLanguage: !!language,
+    hasInput: !!input,
+    bodyKeys: Object.keys(req.body)
+  });
 
   if (!code || !language) {
+    console.log('ERROR: Missing code or language');
     return res.status(400).json({ error: 'Code and language are required' });
   }
 
   let tempFile;
+  let tempInputFile;
   let command;
   const timestamp = Date.now();
 
   try {
     switch (language) {
+      case 'terminal': {
+        // Execute terminal commands directly
+        command = code;
+        break;
+      }
+
       case 'javascript': {
         tempFile = path.join(tempDir, `temp_${timestamp}.js`);
         await fs.writeFile(tempFile, code);
@@ -155,6 +173,15 @@ app.post('/api/execute', async (req, res) => {
         break;
       }
 
+      case 'c': {
+        tempFile = path.join(tempDir, `temp_${timestamp}.c`);
+        const exeFile = path.join(tempDir, `temp_${timestamp}.exe`);
+        await fs.writeFile(tempFile, code);
+        // Compile with gcc and run
+        command = `gcc "${tempFile}" -o "${exeFile}" && "${exeFile}"`;
+        break;
+      }
+
       case 'go': {
         tempFile = path.join(tempDir, `temp_${timestamp}.go`);
         await fs.writeFile(tempFile, code);
@@ -167,17 +194,32 @@ app.post('/api/execute', async (req, res) => {
         return res.status(400).json({ error: `Unsupported language: ${language}` });
     }
 
-    // Execute the command with a timeout
-    const { stdout, stderr } = await execAsync(command, {
-      timeout: 10000, // 10 second timeout
-      maxBuffer: 1024 * 1024, // 1MB buffer
-    });
+    console.log(`Executing: ${command}`);
 
-    // Cleanup temp file
+    // Prepare input if provided
+    let execOptions = {
+      timeout: 10000,
+      maxBuffer: 1024 * 1024,
+    };
+
+    // If input is provided, write it to a temp file and redirect
+    if (input && input.trim()) {
+      tempInputFile = path.join(tempDir, `input_${timestamp}.txt`);
+      await fs.writeFile(tempInputFile, input);
+      command = `${command} < "${tempInputFile}"`;
+      console.log(`Using input file: ${tempInputFile}`);
+      console.log(`Input content: ${input}`);
+    } else {
+      console.log('No input provided');
+    }
+
+    const { stdout, stderr } = await execAsync(command, execOptions);
+
+    // Cleanup temp files
     if (tempFile) {
       await cleanupTempFile(tempFile);
-      // Also cleanup .exe file for C#
-      if (language === 'csharp') {
+      // Also cleanup .exe file for C# and C
+      if (language === 'csharp' || language === 'c') {
         const exeFile = path.join(tempDir, `temp_${timestamp}.exe`);
         await cleanupTempFile(exeFile);
       }
@@ -191,6 +233,10 @@ app.post('/api/execute', async (req, res) => {
         }
       }
     }
+    // Cleanup input file if used
+    if (tempInputFile) {
+      await cleanupTempFile(tempInputFile);
+    }
 
     res.json({
       output: stdout || stderr || 'Code executed successfully (no output)',
@@ -200,9 +246,43 @@ app.post('/api/execute', async (req, res) => {
     // Cleanup temp file on error
     if (tempFile) {
       await cleanupTempFile(tempFile);
+      // Also cleanup compiled files on error
+      if (language === 'csharp' || language === 'c') {
+        const exeFile = path.join(tempDir, `temp_${timestamp}.exe`);
+        await cleanupTempFile(exeFile);
+      }
+      if (language === 'java') {
+        const classNameMatch = code.match(/(?:public\s+)?(?:final\s+)?(?:abstract\s+)?class\s+(\w+)/);
+        if (classNameMatch) {
+          const className = classNameMatch[1];
+          const classFile = path.join(tempDir, `${className}.class`);
+          await cleanupTempFile(classFile);
+        }
+      }
     }
 
-    const errorMessage = error.stderr || error.message || 'Unknown error occurred';
+    // Better error message formatting
+    let errorMessage = error.stderr || error.message || 'Unknown error occurred';
+    
+    // For compiled languages, extract the actual error from stderr
+    if ((language === 'go' || language === 'java' || language === 'c' || language === 'csharp') && error.stderr) {
+      const lines = error.stderr.split('\n').filter(line => line.trim());
+      errorMessage = lines.join('\n');
+    }
+    
+    // Add helpful hints for common errors
+    if (language === 'java' && errorMessage.includes('javac')) {
+      errorMessage += '\n\nMake sure Java JDK is installed and in your PATH.';
+    }
+    if (language === 'c' && errorMessage.includes('gcc')) {
+      errorMessage += '\n\nMake sure GCC compiler is installed and in your PATH.';
+    }
+    if (language === 'python' && errorMessage.includes('python')) {
+      errorMessage += '\n\nMake sure Python is installed and in your PATH.';
+    }
+    
+    console.error('Execution error:', errorMessage);
+    
     res.json({
       output: '',
       error: errorMessage,
@@ -225,5 +305,14 @@ async function startServer() {
     process.exit(1);
   }
 }
+
+// Handle uncaught exceptions
+process.on('uncaughtException', (error) => {
+  console.error('Uncaught Exception:', error);
+});
+
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('Unhandled Rejection at:', promise, 'reason:', reason);
+});
 
 startServer();
